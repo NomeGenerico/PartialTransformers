@@ -25,6 +25,7 @@ from src.core.config import ExperimentConfig, load_config, save_config
 from src.core.diagnostics import compute_shared_grad_cosine_sim
 from src.data.dataset import DeterministicDataLoader, MemmapShardDataset
 from src.eval.evaluate import evaluate_validation
+from src.models.moe import update_router_biases
 
 
 class WSDScheduler:
@@ -310,6 +311,8 @@ def train(
             grad_norm = float(torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.train.grad_clip))
             optimizer.step()
             scaler_scale = 1.0
+
+        update_router_biases(model)
 
         dt = max(1e-6, time.perf_counter() - t0)
         cumulative_tokens += tokens_per_step

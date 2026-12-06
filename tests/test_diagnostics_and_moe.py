@@ -6,7 +6,8 @@ import torch
 import src.models  # noqa: F401
 from src.core.base_model import ModelRegistry
 from src.core.config import ModelConfig
-from src.core.diagnostics import compute_shared_grad_cosine_sim
+from src.core.diagnostics import compute_router_stats, compute_shared_grad_cosine_sim
+from src.models.moe import update_router_biases
 
 
 class TestDiagnosticsAndMoE(unittest.TestCase):
@@ -63,7 +64,7 @@ class TestDiagnosticsAndMoE(unittest.TestCase):
         inp = torch.randint(0, 128, (2, 16), dtype=torch.long)
         tgt = torch.randint(0, 128, (2, 16), dtype=torch.long)
 
-        # 1. Aux-loss-free dynamic bias updates
+        # 1. Aux-loss-free dynamic bias accumulates across micro-batches and updates once per step
         cfg_free = ModelConfig(
             arch="m2_sticky_moe", vocab_size=128, d_model=64, n_heads=4, n_kv_heads=2, d_ff=128,
             n_effective_core_layers=4, block_depth=2, n_experts=4, top_k=2, d_exp=32,
@@ -73,7 +74,16 @@ class TestDiagnosticsAndMoE(unittest.TestCase):
         bias_before = m_free.blocks[0].router.expert_bias.clone()
         out_free = m_free(inp, targets=tgt)
         self.assertIsNone(out_free.aux_loss)
+        self.assertTrue(torch.equal(bias_before, m_free.blocks[0].router.expert_bias))
+        self.assertTrue(m_free.blocks[0].router._has_accum_counts)
+        _ = m_free(inp, targets=tgt)
+        self.assertEqual(int(m_free.blocks[0].router._accum_counts.sum().item()), 2 * 2 * 16 * 2)
+        updated = update_router_biases(m_free)
+        self.assertEqual(updated, 2)
         self.assertFalse(torch.equal(bias_before, m_free.blocks[0].router.expert_bias))
+        self.assertLess(abs(m_free.blocks[0].router.expert_bias.mean().item()), 1e-6)
+        self.assertFalse(m_free.blocks[0].router._has_accum_counts)
+        self.assertEqual(m_free.blocks[0].router._accum_counts.sum().item(), 0.0)
 
         # 2. Switch auxiliary load-balancing loss
         cfg_switch = ModelConfig(
@@ -86,6 +96,31 @@ class TestDiagnosticsAndMoE(unittest.TestCase):
         self.assertIsNotNone(out_switch.aux_loss)
         self.assertGreater(out_switch.aux_loss.item(), 0.0)
         self.assertTrue(torch.isfinite(out_switch.aux_loss).item())
+
+    def test_moe_resid_init_scaling(self) -> None:
+        torch.manual_seed(7)
+        for cfg in [
+            ModelConfig(arch="m0_standard_moe", vocab_size=128, d_model=64, n_heads=4, n_kv_heads=2, d_ff=128, n_core_layers=4, n_experts=4, top_k=2, d_exp=32),
+            ModelConfig(arch="m1_shared_pool_moe", vocab_size=128, d_model=64, n_heads=4, n_kv_heads=2, d_ff=128, n_effective_core_layers=4, block_depth=2, attn_mode="block_shared", n_experts=4, top_k=2, d_exp=32),
+            ModelConfig(arch="m2_sticky_moe", vocab_size=128, d_model=64, n_heads=4, n_kv_heads=2, d_ff=128, n_effective_core_layers=4, block_depth=2, attn_mode="block_shared", n_experts=4, top_k=2, d_exp=32),
+            ModelConfig(arch="m3_partial_sticky_moe", m3_mode="parallel", vocab_size=128, d_model=64, n_heads=4, n_kv_heads=2, d_ff=128, n_effective_core_layers=4, block_depth=2, attn_mode="block_shared", n_experts=4, top_k=2, d_exp_shared=16, d_exp_priv=16),
+            ModelConfig(arch="m3_partial_sticky_moe", m3_mode="lora", vocab_size=128, d_model=64, n_heads=4, n_kv_heads=2, d_ff=128, n_effective_core_layers=4, block_depth=2, attn_mode="block_shared", n_experts=4, top_k=2, d_exp=32, expert_lora_rank=4),
+        ]:
+            m = ModelRegistry.build(cfg)
+            expected_resid = cfg.init_std / math.sqrt(2.0 * m.num_effective_layers())
+            for name, mod in m.named_modules():
+                if hasattr(mod, "o_proj") and hasattr(mod.o_proj, "weight"):
+                    std = mod.o_proj.weight.std().item()
+                    self.assertLess(abs(std - expected_resid), 0.0025, msg=f"{cfg.arch} {name} o_proj std={std} expected={expected_resid}")
+
+    def test_router_stats_uses_expert_bias(self) -> None:
+        logits = torch.tensor([[1.0, 0.0, 0.0, 0.0]] * 8, dtype=torch.float32)
+        bias = torch.tensor([-5.0, 2.0, 0.0, 0.0], dtype=torch.float32)
+        stats_unbiased = compute_router_stats(logits, top_k=1)
+        stats_biased = compute_router_stats(logits, top_k=1, expert_bias=bias)
+        self.assertEqual(stats_unbiased["expert_utilization"], [1.0, 0.0, 0.0, 0.0])
+        self.assertEqual(stats_biased["expert_utilization"], [0.0, 1.0, 0.0, 0.0])
+        self.assertAlmostEqual(stats_biased["unbiased_max_to_mean_load_ratio"], 4.0)
 
 
 if __name__ == "__main__":

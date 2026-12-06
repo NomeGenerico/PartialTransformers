@@ -36,6 +36,8 @@ class TopKRouter(nn.Module):
 
         self.gate = nn.Linear(d_model, n_experts, bias=False)
         self.register_buffer("expert_bias", torch.zeros(n_experts))
+        self.register_buffer("_accum_counts", torch.zeros(n_experts), persistent=False)
+        self._has_accum_counts: bool = False
 
     def forward(
         self, x: torch.Tensor
@@ -52,9 +54,8 @@ class TopKRouter(nn.Module):
             counts = torch.bincount(flat_idx, minlength=self.n_experts).float()
             if self.use_aux_free_balancing:
                 with torch.no_grad():
-                    mean_load = counts.mean()
-                    delta = self.router_bias_lr * torch.sign(mean_load - counts)
-                    self.expert_bias.add_(delta.to(dtype=self.expert_bias.dtype))
+                    self._accum_counts.add_(counts.to(dtype=self._accum_counts.dtype))
+                    self._has_accum_counts = True
             else:
                 probs = F.softmax(logits.float(), dim=-1).reshape(-1, self.n_experts)
                 mean_probs = probs.mean(dim=0)
@@ -62,6 +63,28 @@ class TopKRouter(nn.Module):
                 aux_loss = self.aux_loss_coef * float(self.n_experts) * (frac * mean_probs).sum()
 
         return topk_idx, topk_weights, logits, aux_loss
+
+    @torch.no_grad()
+    def update_bias(self) -> bool:
+        """Apply one zero-centered aux-free bias update using accumulated micro-batch counts."""
+        if not self.use_aux_free_balancing or not self._has_accum_counts:
+            return False
+        mean_load = self._accum_counts.mean()
+        delta = self.router_bias_lr * torch.sign(mean_load - self._accum_counts)
+        self.expert_bias.add_(delta.to(dtype=self.expert_bias.dtype))
+        self.expert_bias.sub_(self.expert_bias.mean())
+        self._accum_counts.zero_()
+        self._has_accum_counts = False
+        return True
+
+
+def update_router_biases(model: nn.Module) -> int:
+    """Update dynamic expert biases for all TopKRouter modules once per optimizer step."""
+    updated = 0
+    for mod in model.modules():
+        if isinstance(mod, TopKRouter) and mod.update_bias():
+            updated += 1
+    return updated
 
 
 class _DispatchPlan:
@@ -290,8 +313,11 @@ class _MoEBaseTransformer(BaseTransformer):
             elif isinstance(mod, StackedSwiGLUExperts):
                 mod.init_weights(std=std, resid_std=resid_std)
 
+        for mod in self.modules():
+            if isinstance(mod, GQAAttention):
+                nn.init.normal_(mod.o_proj.weight, mean=0.0, std=resid_std)
+
         for block in list(self.prelude) + list(self.coda):
-            nn.init.normal_(block.attn.o_proj.weight, mean=0.0, std=resid_std)
             nn.init.normal_(block.ffn.down_proj.weight, mean=0.0, std=resid_std)
 
         if self.cfg.tie_embeddings:
@@ -399,7 +425,9 @@ class M0StandardMoETransformer(_MoEBaseTransformer):
             if aux is not None:
                 aux_losses.append(aux)
             if return_diagnostics:
-                router_stats[f"layer_{idx}"] = compute_router_stats(r_logits, self.cfg.top_k)
+                router_stats[f"layer_{idx}"] = compute_router_stats(
+                    r_logits, self.cfg.top_k, expert_bias=layer.router.expert_bias
+                )
 
         for block in self.coda:
             h = block(h, rope=self.rope, pos_offset=0, kv_cache=None)
@@ -563,7 +591,9 @@ class M1SharedPoolMoETransformer(_MoEBaseTransformer):
             if aux is not None:
                 aux_losses.append(aux)
             if collect_stats:
-                stats_out[f"block_{blk_idx}_layer_{t}"] = compute_router_stats(r_logits, self.cfg.top_k)
+                stats_out[f"block_{blk_idx}_layer_{t}"] = compute_router_stats(
+                    r_logits, self.cfg.top_k, expert_bias=blk.routers[t].expert_bias
+                )
             if kv_cache is not None:
                 gathered = blk.experts.gather_weights(topk_idx)
                 moe_out = blk.experts.forward_gathered(h_norm, gathered, topk_w)
@@ -727,7 +757,9 @@ class M2StickyMoETransformer(_MoEBaseTransformer):
         if aux is not None:
             aux_losses.append(aux)
         if collect_stats:
-            stats_out[f"block_{b_idx}"] = compute_router_stats(r_logits, self.cfg.top_k)
+            stats_out[f"block_{b_idx}"] = compute_router_stats(
+                r_logits, self.cfg.top_k, expert_bias=blk.router.expert_bias
+            )
 
         # Sticky block optimization: gather selected top_k weights ONCE at block entry
         gathered_experts = blk.experts.gather_weights(topk_idx) if kv_cache is not None else None
@@ -948,7 +980,9 @@ class M3PartialStickyMoETransformer(_MoEBaseTransformer):
         if aux is not None:
             aux_losses.append(aux)
         if collect_stats:
-            stats_out[f"block_{b_idx}"] = compute_router_stats(r_logits, self.cfg.top_k)
+            stats_out[f"block_{b_idx}"] = compute_router_stats(
+                r_logits, self.cfg.top_k, expert_bias=blk.router.expert_bias
+            )
 
         # Sticky block optimization: gather shared expert weights ONCE at block entry
         if kv_cache is not None:

@@ -41,10 +41,10 @@ class LoopedTransformer(BaseTransformer):
         self.ffn_gates: Optional[nn.ModuleList] = None
         if cfg.diff_mode == "gates":
             self.attn_gates = nn.ModuleList(
-                [PassGate(cfg.d_model, mode=cfg.gate_mode, init_value=1.0) for _ in range(n_core_eff)]
+                [PassGate(cfg.d_model, mode=cfg.gate_mode, init_value=cfg.gate_init) for _ in range(n_core_eff)]
             )
             self.ffn_gates = nn.ModuleList(
-                [PassGate(cfg.d_model, mode=cfg.gate_mode, init_value=1.0) for _ in range(n_core_eff)]
+                [PassGate(cfg.d_model, mode=cfg.gate_mode, init_value=cfg.gate_init) for _ in range(n_core_eff)]
             )
 
         max_pass = max((p for _, p in self._schedule), default=0) + 1

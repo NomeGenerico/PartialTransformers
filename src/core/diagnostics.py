@@ -142,7 +142,11 @@ def compute_shared_grad_cosine_sim(
     }
 
 
-def compute_router_stats(router_logits: torch.Tensor, top_k: int) -> Dict[str, Any]:
+def compute_router_stats(
+    router_logits: torch.Tensor,
+    top_k: int,
+    expert_bias: Optional[torch.Tensor] = None,
+) -> Dict[str, Any]:
     """Compute normalized routing entropy, expert utilization histogram, and max-to-mean load ratio."""
     with torch.no_grad():
         flat_logits = router_logits.reshape(-1, router_logits.shape[-1]).float()
@@ -154,7 +158,18 @@ def compute_router_stats(router_logits: torch.Tensor, top_k: int) -> Dict[str, A
         max_entropy = math.log(max(1, num_experts))
         norm_entropy = entropy / max_entropy if max_entropy > 0 else 1.0
 
-        _, topk_idx = torch.topk(flat_logits, k=min(top_k, num_experts), dim=-1)
+        k = min(top_k, num_experts)
+        _, unbiased_idx = torch.topk(flat_logits, k=k, dim=-1)
+        unbiased_counts = torch.bincount(unbiased_idx.reshape(-1), minlength=num_experts).float()
+        unbiased_mean = unbiased_counts.mean().item()
+        unbiased_m2m = (unbiased_counts.max().item() / unbiased_mean) if unbiased_mean > 0 else 0.0
+
+        sel_logits = (
+            flat_logits + expert_bias.to(device=flat_logits.device, dtype=flat_logits.dtype)
+            if expert_bias is not None
+            else flat_logits
+        )
+        _, topk_idx = torch.topk(sel_logits, k=k, dim=-1)
         counts = torch.bincount(topk_idx.reshape(-1), minlength=num_experts).float()
         total_assignments = float(counts.sum().item())
         utilization = (counts / max(1.0, total_assignments)).tolist()
@@ -168,4 +183,5 @@ def compute_router_stats(router_logits: torch.Tensor, top_k: int) -> Dict[str, A
             "normalized_entropy": float(norm_entropy),
             "expert_utilization": [float(u) for u in utilization],
             "max_to_mean_load_ratio": float(max_to_mean),
+            "unbiased_max_to_mean_load_ratio": float(unbiased_m2m),
         }

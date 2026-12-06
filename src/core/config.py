@@ -33,6 +33,7 @@ class ModelConfig:
     r1: int = 1
     r2: int = 1
     gate_mode: str = "channel"  # "scalar" | "channel" | "film"
+    gate_init: float = 1.0
 
     # Track P (Partial Cross-Layer Sharing)
     n_bands: int = 3

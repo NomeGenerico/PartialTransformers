@@ -177,6 +177,11 @@ class P1PinnedLoRATransformer(BaseTransformer):
             nn.init.normal_(block.attn.o_proj.weight, mean=0.0, std=resid_std)
             nn.init.normal_(block.ffn.down_proj.weight, mean=0.0, std=resid_std)
 
+        if not self.cfg.share_o_proj:
+            for layer in self.core_layers:
+                if isinstance(layer.attn.o_proj, nn.Linear):
+                    nn.init.normal_(layer.attn.o_proj.weight, mean=0.0, std=resid_std)
+
         for trunk in self.trunks:
             nn.init.normal_(trunk.w_q, mean=0.0, std=std)
             nn.init.normal_(trunk.w_k, mean=0.0, std=std)
