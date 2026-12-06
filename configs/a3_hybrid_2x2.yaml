@@ -1,0 +1,13 @@
+base: base.yaml
+
+model:
+  arch: a3_hybrid_nested
+  n_core_layers: 4
+  r1: 2
+  r2: 2
+  diff_mode: gates
+  gate_mode: channel
+
+train:
+  exp_name: a3_hybrid_2x2
+  enforce_param_budget: true

@@ -1,0 +1,60 @@
+model:
+  arch: b0_vanilla
+  vocab_size: 16384
+  d_model: 512
+  n_heads: 8
+  n_kv_heads: 2
+  d_ff: 1408
+  n_prelude_layers: 1
+  n_core_layers: 4
+  n_coda_layers: 1
+  max_seq_len: 512
+  rope_theta: 10000.0
+  norm_eps: 1.0e-6
+  tie_embeddings: true
+  qk_norm: true
+  dropout: 0.0
+  kv_mode: separate
+  diff_mode: none
+  attn_mode: per_layer
+  init_std: 0.02
+
+data:
+  data_dir: data/shards
+  tokenizer_path: data/tokenizer_16k.json
+  seq_len: 512
+  seed: 42
+
+train:
+  exp_name: base
+  output_dir: runs
+  precision: fp16
+  micro_batch_size: 8
+  grad_accum_steps: 16
+  max_tokens: 500000000
+  iso_flop_target: null
+  iso_token_target: null
+  lr: 6.0e-4
+  min_lr: 0.0
+  warmup_frac: 0.02
+  decay_frac: 0.15
+  weight_decay: 0.1
+  beta1: 0.9
+  beta2: 0.95
+  adam_eps: 1.0e-8
+  grad_clip: 1.0
+  eval_interval: 250
+  eval_batches: 20
+  log_interval: 10
+  diag_interval: 500
+  ckpt_interval: 1000
+  seed: 42
+  target_non_emb: 16915712
+  param_budget_tol: 0.02
+  enforce_param_budget: false
+
+eval:
+  val_batches: 50
+  bytes_per_token: 4.0
+  synth_bio_num_entities: 1000
+  synth_bio_seed: 1234

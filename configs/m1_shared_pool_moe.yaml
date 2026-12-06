@@ -1,0 +1,14 @@
+base: base.yaml
+
+model:
+  arch: m1_shared_pool_moe
+  n_effective_core_layers: 12
+  block_depth: 4
+  attn_mode: block_shared
+  n_experts: 8
+  top_k: 2
+  d_exp: 256
+
+train:
+  exp_name: m1_shared_pool_moe
+  enforce_param_budget: true

@@ -1,0 +1,12 @@
+base: base.yaml
+
+model:
+  arch: a2_block_loop
+  n_core_layers: 4
+  r2: 3
+  diff_mode: gates
+  gate_mode: channel
+
+train:
+  exp_name: a2_block_3x
+  enforce_param_budget: true

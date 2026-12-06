@@ -1,0 +1,9 @@
+base: base.yaml
+
+model:
+  arch: b0_vanilla
+  n_core_layers: 12
+
+train:
+  exp_name: b1_iso_active
+  enforce_param_budget: false

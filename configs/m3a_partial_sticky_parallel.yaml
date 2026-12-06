@@ -1,0 +1,16 @@
+base: base.yaml
+
+model:
+  arch: m3_partial_sticky_moe
+  m3_mode: parallel
+  n_effective_core_layers: 12
+  block_depth: 4
+  attn_mode: block_shared
+  n_experts: 8
+  top_k: 2
+  d_exp_shared: 128
+  d_exp_priv: 32
+
+train:
+  exp_name: m3a_partial_sticky_parallel
+  enforce_param_budget: true

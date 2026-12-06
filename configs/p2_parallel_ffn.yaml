@@ -1,0 +1,15 @@
+base: base.yaml
+
+model:
+  arch: p2_parallel_ffn
+  n_bands: 1
+  n_effective_core_layers: 12
+  attn_mode: block_shared
+  share_o_proj: false
+  shared_ffn_ratio: 0.75
+  d_ff_shared: 1008
+  d_ff_priv: 336
+
+train:
+  exp_name: p2_parallel_ffn
+  enforce_param_budget: true

@@ -1,0 +1,12 @@
+base: base.yaml
+
+model:
+  arch: a1_local_loop
+  n_core_layers: 4
+  r1: 3
+  diff_mode: gates
+  gate_mode: channel
+
+train:
+  exp_name: a1_local_3x
+  enforce_param_budget: true

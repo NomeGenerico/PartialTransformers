@@ -1,0 +1,12 @@
+base: base.yaml
+
+model:
+  arch: m0_standard_moe
+  n_core_layers: 12
+  n_experts: 8
+  top_k: 2
+  d_exp: 256
+
+train:
+  exp_name: m0_standard_moe
+  enforce_param_budget: false

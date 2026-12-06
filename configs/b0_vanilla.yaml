@@ -1,0 +1,5 @@
+base: base.yaml
+
+train:
+  exp_name: b0_vanilla
+  enforce_param_budget: true

@@ -1,0 +1,12 @@
+base: base.yaml
+
+model:
+  arch: p1_pinned_lora
+  n_bands: 3
+  n_effective_core_layers: 12
+  lora_rank: 28
+  share_o_proj: true
+
+train:
+  exp_name: p1_pinned_lora
+  enforce_param_budget: true

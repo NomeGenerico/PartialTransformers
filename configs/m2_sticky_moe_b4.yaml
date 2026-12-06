@@ -1,0 +1,15 @@
+base: base.yaml
+
+model:
+  arch: m2_sticky_moe
+  n_effective_core_layers: 12
+  block_depth: 4
+  attn_mode: block_shared
+  n_experts: 8
+  top_k: 2
+  d_exp: 256
+  diff_mode: gates
+
+train:
+  exp_name: m2_sticky_moe_b4
+  enforce_param_budget: true
