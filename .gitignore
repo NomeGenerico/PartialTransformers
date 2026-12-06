@@ -14,9 +14,9 @@ build/
 .ruff_cache/
 
 # Project data, exports, checkpoints, and experiment outputs
-data/
-runs/
-exports/
+/data/
+/runs/
+/exports/
 *.pt
 *.bin
 *.tar
