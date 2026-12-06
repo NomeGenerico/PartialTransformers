@@ -10,6 +10,7 @@ model:
   top_k: 2
   d_exp_shared: 128
   d_exp_priv: 32
+  router_bias_lr: 0.01
 
 train:
   exp_name: m3a_partial_sticky_parallel

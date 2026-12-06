@@ -10,6 +10,7 @@ model:
   top_k: 2
   d_exp: 208
   expert_lora_rank: 8
+  router_bias_lr: 0.01
 
 train:
   exp_name: m3b_partial_sticky_lora

@@ -13,6 +13,12 @@ import numpy as np
 import torch
 import torch.nn as nn
 
+try:
+    from tqdm import tqdm
+except ImportError:
+    def tqdm(iterable, **_kwargs):  # type: ignore[misc]
+        return iterable
+
 import src.models  # noqa: F401
 from src.core.accounting import (
     assert_unique_param_budget,
@@ -263,7 +269,15 @@ def train(
         torch.cuda.reset_peak_memory_stats(device)
 
     model.train()
-    for local_step in range(total_steps):
+    pbar = tqdm(
+        range(total_steps),
+        desc=cfg.train.exp_name,
+        total=total_steps,
+        unit="step",
+        mininterval=1.0,
+        dynamic_ncols=True,
+    )
+    for local_step in pbar:
         global_step = start_step + local_step + 1
         lr = scheduler.get_lr(local_step)
         for pg in optimizer.param_groups:
@@ -472,6 +486,15 @@ def train(
             }
             with metrics_path.open("a", encoding="utf-8") as f:
                 f.write(json.dumps(record) + "\n")
+            if hasattr(pbar, "set_postfix"):
+                postfix: Dict[str, str] = {
+                    "loss": f"{accum_loss:.4f}",
+                    "tok/s": f"{tok_per_sec:.0f}",
+                    "lr": f"{lr:.1e}",
+                }
+                if "val_loss" in val_metrics:
+                    postfix["val"] = f"{val_metrics['val_loss']:.4f}"
+                pbar.set_postfix(postfix, refresh=False)
 
     return run_dir
 

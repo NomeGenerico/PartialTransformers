@@ -6,6 +6,7 @@ model:
   n_experts: 8
   top_k: 2
   d_exp: 256
+  router_bias_lr: 0.01
 
 train:
   exp_name: m0_standard_moe

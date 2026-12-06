@@ -9,6 +9,7 @@ model:
   top_k: 2
   d_exp: 256
   diff_mode: gates
+  router_bias_lr: 0.01
 
 train:
   exp_name: m2_sticky_moe_b4
