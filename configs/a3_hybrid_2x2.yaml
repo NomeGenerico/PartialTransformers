@@ -7,6 +7,7 @@ model:
   r2: 2
   diff_mode: gates
   gate_mode: channel
+  gate_init: 0.25
 
 train:
   exp_name: a3_hybrid_2x2

@@ -6,6 +6,7 @@ model:
   r2: 3
   diff_mode: gates
   gate_mode: channel
+  gate_init: 0.3333
 
 train:
   exp_name: a2_block_3x

@@ -2,18 +2,24 @@
 .venv/
 venv/
 
-# Python caches & artifacts
+# Python caches & build artifacts
 __pycache__/
 *.py[cod]
 *$py.class
 *.egg-info/
+*.so
+build/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
 
-# Project data and experiment outputs
+# Project data, exports, checkpoints, and experiment outputs
 data/
 runs/
+exports/
+*.pt
+*.bin
+*.tar
 
 # OS / desktop metadata
 .directory

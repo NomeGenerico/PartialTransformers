@@ -4,6 +4,7 @@ import argparse
 import json
 import math
 import random
+import subprocess
 import time
 from contextlib import nullcontext
 from pathlib import Path
@@ -154,6 +155,12 @@ def _autocast_ctx(device: torch.device, precision: str):
     return nullcontext()
 
 
+def _run_sync_cmd(sync_cmd: Optional[str]) -> None:
+    if not sync_cmd:
+        return
+    subprocess.run(sync_cmd, shell=True, check=False)
+
+
 def _save_checkpoint(
     path: Path,
     model: BaseTransformer,
@@ -164,12 +171,20 @@ def _save_checkpoint(
     cumulative_tokens: int,
     cumulative_active_flops: float,
     cfg: ExperimentConfig,
+    scaler_skips: int = 0,
+    iso_flop_triggered: bool = False,
+    iso_token_triggered: bool = False,
+    local_step_done: int = 0,
 ) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "step": step,
+        "local_step_done": local_step_done,
         "cumulative_tokens": cumulative_tokens,
         "cumulative_active_flops": cumulative_active_flops,
+        "scaler_skips": scaler_skips,
+        "iso_flop_triggered": iso_flop_triggered,
+        "iso_token_triggered": iso_token_triggered,
         "model_state_dict": model.state_dict(),
         "optimizer_state_dict": optimizer.state_dict(),
         "scaler_state_dict": scaler.state_dict() if scaler is not None else None,
@@ -177,7 +192,9 @@ def _save_checkpoint(
         "lr": optimizer.param_groups[0]["lr"],
         "config": cfg,
     }
-    torch.save(payload, path)
+    tmp_path = path.with_name(f"{path.name}.tmp")
+    torch.save(payload, tmp_path)
+    tmp_path.replace(path)
 
 
 def train(
@@ -185,6 +202,9 @@ def train(
     cooldown_from: Optional[str | Path] = None,
     cooldown_tokens: Optional[int] = None,
     device: Optional[torch.device] = None,
+    resume: bool = False,
+    sync_cmd: Optional[str] = None,
+    cooldown_out_name: Optional[str] = None,
 ) -> Path:
     """Run WSD training (or a branched cooldown run) and return the run directory."""
     _set_seed(cfg.train.seed)
@@ -195,7 +215,8 @@ def train(
 
     run_dir = Path(cfg.train.output_dir) / cfg.train.exp_name
     if cooldown_from is not None:
-        run_dir = Path(cfg.train.output_dir) / f"{cfg.train.exp_name}_cooldown"
+        cd_dir_name = cooldown_out_name if cooldown_out_name else f"{cfg.train.exp_name}_cooldown"
+        run_dir = Path(cfg.train.output_dir) / cd_dir_name
     run_dir.mkdir(parents=True, exist_ok=True)
 
     model = ModelRegistry.build(cfg.model).to(device)
@@ -264,14 +285,33 @@ def train(
     iso_flop_triggered = False
     iso_token_triggered = False
     scaler_skips = 0
+    local_start = 0
+
+    latest_ckpt_path = run_dir / "latest.pt"
+    if resume and latest_ckpt_path.exists():
+        res_ckpt = torch.load(latest_ckpt_path, map_location=device, weights_only=False)
+        model.load_state_dict(res_ckpt["model_state_dict"])
+        optimizer.load_state_dict(res_ckpt["optimizer_state_dict"])
+        if scaler is not None and res_ckpt.get("scaler_state_dict") is not None:
+            scaler.load_state_dict(res_ckpt["scaler_state_dict"])
+        train_loader.load_state_dict(res_ckpt["loader_state_dict"])
+        cumulative_tokens = int(res_ckpt["cumulative_tokens"])
+        cumulative_active_flops = float(res_ckpt["cumulative_active_flops"])
+        scaler_skips = int(res_ckpt.get("scaler_skips", 0))
+        iso_flop_triggered = bool(res_ckpt.get("iso_flop_triggered", False))
+        iso_token_triggered = bool(res_ckpt.get("iso_token_triggered", False))
+        local_start = int(res_ckpt.get("local_step_done", res_ckpt["step"] - start_step))
+        if local_start >= total_steps:
+            return run_dir
 
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats(device)
 
     model.train()
     pbar = tqdm(
-        range(total_steps),
-        desc=cfg.train.exp_name,
+        range(local_start, total_steps),
+        desc=run_dir.name,
+        initial=local_start,
         total=total_steps,
         unit="step",
         mininterval=1.0,
@@ -423,7 +463,7 @@ def train(
         if hit_iso_flop:
             iso_flop_triggered = True
             _save_checkpoint(
-                run_dir / "ckpt_iso_flop.pt",
+                run_dir / "plateau_iso_flop.pt",
                 model,
                 optimizer,
                 scaler,
@@ -432,12 +472,17 @@ def train(
                 cumulative_tokens,
                 cumulative_active_flops,
                 cfg,
+                scaler_skips=scaler_skips,
+                iso_flop_triggered=iso_flop_triggered,
+                iso_token_triggered=iso_token_triggered,
+                local_step_done=local_step + 1,
             )
+            _run_sync_cmd(sync_cmd)
 
         if hit_iso_token:
             iso_token_triggered = True
             _save_checkpoint(
-                run_dir / "ckpt_iso_token.pt",
+                run_dir / "plateau_iso_token.pt",
                 model,
                 optimizer,
                 scaler,
@@ -446,16 +491,17 @@ def train(
                 cumulative_tokens,
                 cumulative_active_flops,
                 cfg,
+                scaler_skips=scaler_skips,
+                iso_flop_triggered=iso_flop_triggered,
+                iso_token_triggered=iso_token_triggered,
+                local_step_done=local_step + 1,
             )
+            _run_sync_cmd(sync_cmd)
 
-        save_ckpt = is_last or (
-            not cfg.train.save_final_ckpt_only
-            and cfg.train.ckpt_interval > 0
-            and global_step % cfg.train.ckpt_interval == 0
-        )
-        if save_ckpt:
+        periodic_ckpt = cfg.train.ckpt_interval > 0 and global_step % cfg.train.ckpt_interval == 0
+        if periodic_ckpt or is_last:
             _save_checkpoint(
-                run_dir / f"ckpt_step_{global_step}.pt",
+                run_dir / "latest.pt",
                 model,
                 optimizer,
                 scaler,
@@ -464,7 +510,44 @@ def train(
                 cumulative_tokens,
                 cumulative_active_flops,
                 cfg,
+                scaler_skips=scaler_skips,
+                iso_flop_triggered=iso_flop_triggered,
+                iso_token_triggered=iso_token_triggered,
+                local_step_done=local_step + 1,
             )
+            if is_last:
+                _save_checkpoint(
+                    run_dir / "final.pt",
+                    model,
+                    optimizer,
+                    scaler,
+                    train_loader,
+                    global_step,
+                    cumulative_tokens,
+                    cumulative_active_flops,
+                    cfg,
+                    scaler_skips=scaler_skips,
+                    iso_flop_triggered=iso_flop_triggered,
+                    iso_token_triggered=iso_token_triggered,
+                    local_step_done=local_step + 1,
+                )
+            if is_last or not cfg.train.save_final_ckpt_only:
+                _save_checkpoint(
+                    run_dir / f"ckpt_step_{global_step}.pt",
+                    model,
+                    optimizer,
+                    scaler,
+                    train_loader,
+                    global_step,
+                    cumulative_tokens,
+                    cumulative_active_flops,
+                    cfg,
+                    scaler_skips=scaler_skips,
+                    iso_flop_triggered=iso_flop_triggered,
+                    iso_token_triggered=iso_token_triggered,
+                    local_step_done=local_step + 1,
+                )
+            _run_sync_cmd(sync_cmd)
 
         if do_log:
             record = {
@@ -505,10 +588,39 @@ def main() -> None:
     parser.add_argument("--override", action="append", default=[])
     parser.add_argument("--cooldown-from", type=str, default=None)
     parser.add_argument("--cooldown-tokens", type=int, default=None)
+    parser.add_argument("--cooldown-out-name", type=str, default=None)
+    parser.add_argument("--dtype", type=str, default=None, choices=["fp16", "bf16", "fp32"])
+    parser.add_argument("--micro-batch", type=int, default=None)
+    parser.add_argument("--grad-accum", type=int, default=None)
+    parser.add_argument("--data-dir", type=str, default=None)
+    parser.add_argument("--out-dir", type=str, default=None)
+    parser.add_argument("--checkpoint-interval-steps", type=int, default=None)
+    parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--sync-cmd", type=str, default=None)
     args = parser.parse_args()
 
     cfg = load_config(args.config, overrides=args.override)
-    train(cfg, cooldown_from=args.cooldown_from, cooldown_tokens=args.cooldown_tokens)
+    if args.dtype is not None:
+        cfg.train.precision = args.dtype
+    if args.micro_batch is not None:
+        cfg.train.micro_batch_size = int(args.micro_batch)
+    if args.grad_accum is not None:
+        cfg.train.grad_accum_steps = int(args.grad_accum)
+    if args.data_dir is not None:
+        cfg.data.data_dir = args.data_dir
+    if args.out_dir is not None:
+        cfg.train.output_dir = args.out_dir
+    if args.checkpoint_interval_steps is not None:
+        cfg.train.ckpt_interval = int(args.checkpoint_interval_steps)
+
+    train(
+        cfg,
+        cooldown_from=args.cooldown_from,
+        cooldown_tokens=args.cooldown_tokens,
+        resume=args.resume,
+        sync_cmd=args.sync_cmd,
+        cooldown_out_name=args.cooldown_out_name,
+    )
 
 
 if __name__ == "__main__":
