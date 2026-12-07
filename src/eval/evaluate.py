@@ -3,11 +3,18 @@ from __future__ import annotations
 import argparse
 import json
 import math
+from collections import defaultdict
 from contextlib import nullcontext
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 import torch
+
+try:
+    from tqdm import tqdm
+except ImportError:
+    def tqdm(iterable, **_kwargs):  # type: ignore[misc]
+        return iterable
 
 import src.models  # noqa: F401
 from src.core.base_model import BaseTransformer, ModelRegistry
@@ -79,51 +86,89 @@ def evaluate_synth_bio(
     device: torch.device = torch.device("cpu"),
     max_gen_tokens: int = 16,
     use_paraphrase: bool = False,
+    probe_mode: str = "qa",
+    batch_size: int = 1,
+    precision: str = "fp32",
+    show_progress: bool = False,
 ) -> Dict[str, float]:
-    """Evaluate synthetic biography exact-match recall using batch-1 forward_step."""
+    """Evaluate synthetic biography exact-match recall (QA or declarative completion)."""
     was_training = model.training
     model.eval()
 
     gen = SynthBioGenerator(num_entities=num_entities, seed=seed)
-    probes = gen.generate_qa_probes()
-    kv_cache = model.create_kv_cache(
-        batch_size=1,
-        max_seq_len=model.cfg.max_seq_len,
-        device=device,
-        dtype=next(model.parameters()).dtype,
-    )
+    probes = gen.generate_completion_probes() if probe_mode == "completion" else gen.generate_qa_probes()
+    results: List[Dict[str, object]] = [{"correct": False, "pool_size": p.pool_size} for p in probes]
 
-    results = []
-    for probe in probes:
-        kv_cache.reset()
-        prompt = probe.paraphrased_question if use_paraphrase else probe.question
-        prompt_ids = tokenizer.encode(prompt).ids
-        if not prompt_ids:
-            results.append({"correct": False, "pool_size": probe.pool_size})
-            continue
+    if batch_size > 1:
+        buckets: Dict[int, List[tuple[int, List[int]]]] = defaultdict(list)
+        for idx, probe in enumerate(probes):
+            prompt = probe.paraphrased_question if use_paraphrase else probe.question
+            prompt_ids = tokenizer.encode(prompt).ids
+            if prompt_ids and len(prompt_ids) < model.cfg.max_seq_len:
+                buckets[len(prompt_ids)].append((idx, prompt_ids))
 
-        logits = None
-        pos = 0
-        for tid in prompt_ids:
-            if pos >= model.cfg.max_seq_len - 1:
-                break
-            tok = torch.tensor([[tid]], device=device, dtype=torch.long)
-            logits = model.forward_step(tok, pos=pos, kv_cache=kv_cache)
-            pos += 1
+        batches: List[List[tuple[int, List[int]]]] = []
+        for plen in sorted(buckets.keys()):
+            items = buckets[plen]
+            for start in range(0, len(items), batch_size):
+                batches.append(items[start : start + batch_size])
 
-        gen_ids = []
-        for _ in range(max_gen_tokens):
-            if logits is None or pos >= model.cfg.max_seq_len:
-                break
-            next_id = int(torch.argmax(logits[:, -1, :], dim=-1).item())
-            gen_ids.append(next_id)
-            tok = torch.tensor([[next_id]], device=device, dtype=torch.long)
-            logits = model.forward_step(tok, pos=pos, kv_cache=kv_cache)
-            pos += 1
+        iterator = tqdm(batches, desc=f"SynthBio({probe_mode})", unit="batch", mininterval=1.0) if show_progress else batches
+        for batch in iterator:
+            prompt_len = len(batch[0][1])
+            inp = torch.tensor([b[1] for b in batch], device=device, dtype=torch.long)
+            steps = min(max_gen_tokens, max(0, model.cfg.max_seq_len - prompt_len))
+            for _ in range(steps):
+                with _autocast_ctx(device, precision):
+                    logits = model(inp).logits[:, -1, :]
+                nxt = torch.argmax(logits, dim=-1, keepdim=True)
+                inp = torch.cat([inp, nxt], dim=1)
 
-        pred_text = tokenizer.decode(gen_ids).strip()
-        correct = probe.answer.lower() in pred_text.lower()
-        results.append({"correct": correct, "pool_size": probe.pool_size})
+            gen_tokens = inp[:, prompt_len:].tolist()
+            for (orig_idx, _), g_ids in zip(batch, gen_tokens):
+                pred_text = tokenizer.decode(g_ids).strip()
+                ans = probes[orig_idx].answer
+                results[orig_idx] = {
+                    "correct": ans.lower() in pred_text.lower(),
+                    "pool_size": probes[orig_idx].pool_size,
+                }
+    else:
+        kv_cache = model.create_kv_cache(
+            batch_size=1,
+            max_seq_len=model.cfg.max_seq_len,
+            device=device,
+            dtype=next(model.parameters()).dtype,
+        )
+        iterator_1 = tqdm(enumerate(probes), total=len(probes), desc=f"SynthBio({probe_mode})", mininterval=1.0) if show_progress else enumerate(probes)
+        for idx, probe in iterator_1:
+            kv_cache.reset()
+            prompt = probe.paraphrased_question if use_paraphrase else probe.question
+            prompt_ids = tokenizer.encode(prompt).ids
+            if not prompt_ids:
+                continue
+
+            logits = None
+            pos = 0
+            for tid in prompt_ids:
+                if pos >= model.cfg.max_seq_len - 1:
+                    break
+                tok = torch.tensor([[tid]], device=device, dtype=torch.long)
+                logits = model.forward_step(tok, pos=pos, kv_cache=kv_cache)
+                pos += 1
+
+            gen_ids = []
+            for _ in range(max_gen_tokens):
+                if logits is None or pos >= model.cfg.max_seq_len:
+                    break
+                next_id = int(torch.argmax(logits[:, -1, :], dim=-1).item())
+                gen_ids.append(next_id)
+                tok = torch.tensor([[next_id]], device=device, dtype=torch.long)
+                logits = model.forward_step(tok, pos=pos, kv_cache=kv_cache)
+                pos += 1
+
+            pred_text = tokenizer.decode(gen_ids).strip()
+            correct = probe.answer.lower() in pred_text.lower()
+            results[idx] = {"correct": correct, "pool_size": probe.pool_size}
 
     if was_training:
         model.train()

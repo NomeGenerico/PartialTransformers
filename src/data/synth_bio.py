@@ -189,6 +189,27 @@ class SynthBioGenerator:
             )
         return probes
 
+    def generate_completion_probes(self) -> List[QAProbe]:
+        """Generate declarative prefix-completion probes matching generate_training_prose()."""
+        pools = self.attribute_pool_sizes()
+        probes: List[QAProbe] = []
+        for ent in self.entities:
+            p_birth = f"{ent.name} was born on"
+            p_city = f"{p_birth} {ent.birthdate} in"
+            p_major = f"{p_city} {ent.birth_city}. {ent.name} studied"
+            p_univ = f"{p_major} {ent.major} at"
+            p_emp = f"{p_univ} {ent.university} and later worked at"
+            probes.extend(
+                [
+                    QAProbe(ent.entity_id, "birthdate", p_birth, p_birth, ent.birthdate, pools["birthdate"]),
+                    QAProbe(ent.entity_id, "birth_city", p_city, p_city, ent.birth_city, pools["birth_city"]),
+                    QAProbe(ent.entity_id, "major", p_major, p_major, ent.major, pools["major"]),
+                    QAProbe(ent.entity_id, "university", p_univ, p_univ, ent.university, pools["university"]),
+                    QAProbe(ent.entity_id, "employer", p_emp, p_emp, ent.employer, pools["employer"]),
+                ]
+            )
+        return probes
+
 
 def compute_memorized_bits_per_param(
     probe_results: Sequence[Dict[str, object]],

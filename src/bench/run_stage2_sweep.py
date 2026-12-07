@@ -398,6 +398,7 @@ def run_stage2b(
     ckpt_interval: int,
     epochs: int,
     max_entities: int,
+    eval_batch_size: int,
     gcs_backup: Optional[str],
     drive_backup: Optional[Path],
     dry_run: bool,
@@ -468,6 +469,11 @@ def run_stage2b(
             num_entities=max_entities,
             seed=cfg.eval.synth_bio_seed,
             device=device,
+            max_gen_tokens=8,
+            probe_mode="completion",
+            batch_size=eval_batch_size,
+            precision=dtype,
+            show_progress=True,
         )
 
         done_payload = {
@@ -502,7 +508,8 @@ def main() -> None:
     parser.add_argument("--checkpoint-interval-steps", type=int, default=250)
     parser.add_argument("--iso-token-target", type=int, default=250_000_000)
     parser.add_argument("--synth-bio-epochs", type=int, default=30)
-    parser.add_argument("--synth-bio-max-entities", type=int, default=20_000)
+    parser.add_argument("--synth-bio-max-entities", type=int, default=19_000)
+    parser.add_argument("--synth-bio-eval-batch-size", type=int, default=128)
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
 
@@ -520,6 +527,7 @@ def main() -> None:
             ckpt_interval=args.checkpoint_interval_steps,
             epochs=args.synth_bio_epochs,
             max_entities=args.synth_bio_max_entities,
+            eval_batch_size=args.synth_bio_eval_batch_size,
             gcs_backup=args.gcs_backup,
             drive_backup=drive_backup,
             dry_run=args.dry_run,

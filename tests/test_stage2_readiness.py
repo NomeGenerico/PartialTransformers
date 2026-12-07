@@ -170,6 +170,39 @@ class TestStage2Readiness(unittest.TestCase):
             self.assertTrue(_restore_from_drive(vm3_out, drive_dir, "b0_vanilla"))
             self.assertTrue((vm3_out / "done.json").exists())
 
+    def test_batched_synth_bio_completion_eval_parity(self) -> None:
+        from src.core.base_model import ModelRegistry
+        from src.eval.evaluate import evaluate_synth_bio
+
+        class _MockTok:
+            def encode(self, text: str):
+                class _Enc:
+                    ids = [1 + (ord(c) % 60) for c in text[-12:]]
+                return _Enc()
+
+            def decode(self, ids) -> str:
+                return " ".join(str(i) for i in ids)
+
+        torch.manual_seed(0)
+        cfg = load_config(
+            "configs/b0_vanilla.yaml",
+            overrides=[
+                "model.vocab_size=128",
+                "model.d_model=64",
+                "model.n_heads=4",
+                "model.n_kv_heads=2",
+                "model.d_ff=128",
+                "model.max_seq_len=64",
+            ],
+        ).model
+        model = ModelRegistry.build(cfg).eval()
+        tok = _MockTok()
+        r1 = evaluate_synth_bio(model, tok, 1000, num_entities=4, probe_mode="completion", batch_size=1, max_gen_tokens=4)
+        r8 = evaluate_synth_bio(model, tok, 1000, num_entities=4, probe_mode="completion", batch_size=8, max_gen_tokens=4)
+        self.assertEqual(r1["total_probes"], 20.0)
+        self.assertAlmostEqual(r1["exact_match_acc"], r8["exact_match_acc"])
+        self.assertAlmostEqual(r1["bits_per_param"], r8["bits_per_param"])
+
 
 if __name__ == "__main__":
     unittest.main()
