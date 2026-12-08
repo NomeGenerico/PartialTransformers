@@ -1,0 +1,18 @@
+base: base.yaml
+
+model:
+  arch: m3_partial_sticky_moe
+  m3_mode: parallel
+  n_effective_core_layers: 12
+  block_depth: 4
+  attn_mode: block_shared
+  n_experts: 36
+  top_k: 2
+  d_exp: 256
+  d_exp_shared: 128
+  d_exp_priv: 32
+  router_bias_lr: 0.01
+
+train:
+  exp_name: m3a_iso_vram_e36
+  enforce_param_budget: false

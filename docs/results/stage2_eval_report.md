@@ -41,13 +41,28 @@ Evaluated locally on **AMD Radeon RX 6600** (`fp16`) using all `244` validation 
 
 ---
 
-## 3. Stage 2B SynthBio 20k (`b0_vanilla`, 100-Entity / 500-Probe Eval)
-- Checkpoint `stage2b_synth_bio/b0_vanilla/train/final.pt` (`step=422`, `27.66M` tokens, `unique_non_emb=16,915,712`):
-  - **Direct QA (`500` probes):** `exact_match_acc = 0.0260`, `bits_per_param = 0.000003`
-  - **Paraphrased QA (`500` probes):** `exact_match_acc = 0.0120`, `bits_per_param = 0.000001`
+## 3. Stage 2B SynthBio 20k Factual Recall (`12/12` Complete, `19,000` Entities / `95,000` Completion Probes)
+
+| Model | Unique Params | `final_train_loss` | `final_val_loss` | `exact_match_acc` | `adj_bits` | `adj_bits_per_param` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **`m3a_partial_sticky_parallel`** | `17.08M` | `0.0062` | `1.5138` | **`0.1187`** | **`32,887.8`** | **`0.001926`** |
+| `a2_block_3x` | `16.93M` | `0.0057` | `1.4610` | `0.1019` | `26,367.9` | `0.001558` |
+| `a3_hybrid_2x2` | `16.93M` | `0.0057` | `1.5042` | `0.0952` | `23,861.8` | `0.001409` |
+| `b0_vanilla` | `16.92M` | `0.0083` | `1.3839` | `0.0954` | `23,651.4` | `0.001398` |
+| `m3b_partial_sticky_lora` | `16.97M` | `0.0068` | `1.4466` | `0.0952` | `23,248.1` | `0.001370` |
+| `m2_sticky_moe_b4` | `17.08M` | `0.0064` | `1.6599` | `0.0946` | `22,938.4` | `0.001343` |
+| `m1_shared_pool_moe` | `17.12M` | `0.0059` | `1.4418` | `0.0899` | `21,271.2` | `0.001243` |
+| `a1_local_3x` | `16.93M` | `0.0059` | `1.4127` | `0.0868` | `20,407.1` | `0.001206` |
+| `p2_parallel_ffn` | `16.94M` | `0.0074` | `1.4804` | `0.0756` | `15,436.9` | `0.000911` |
+| `p1_pinned_lora` | `17.16M` | `0.0066` | `1.4592` | `0.0761` | `15,612.4` | `0.000910` |
+| `m0_standard_moe` (ctrl) | `51.31M` | `0.0053` | `1.5578` | `0.1196` | `33,422.7` | `0.000651` |
+| `b1_iso_active` (ctrl) | `39.47M` | `0.0055` | `1.4779` | `0.0823` | `18,333.2` | `0.000464` |
+
+- **Convergence audit:** All 12 models converged cleanly on training prose (`final_train_loss` in `0.0053–0.0083`). `b1_iso_active` (`0.0055` train loss, `1.4779` val loss) did **not** under-converge—it overfit the training prose with lower factual generalization (`0.0823` acc) than `b0_vanilla` (`0.0954`) and `m3a_partial_sticky_parallel` (`0.1187`).
+- **`m3a_partial_sticky_parallel`** matches the `51.31M`-parameter `m0_standard_moe` control in total memorized bits (`32.9k` vs. `33.4k` chance-adjusted bits) with **`3×` fewer unique parameters**, achieving **`2.96×` higher `adj_bits_per_param`** than `m0` and **`+37.8%`** higher `adj_bits_per_param` than `b0_vanilla`.
 
 ---
 
-## 4. Remaining Wave 2 Status
-- `p2_parallel_ffn`: plateau step `1,490` (`97.65M` tokens, `train_loss = 3.9952`)
-- `m1_shared_pool_moe`, `m3b_partial_sticky_lora`: not started yet in remote `runs/`.
+## 4. Remaining Stage 2A Wave 2 Status
+- `p2_parallel_ffn`: plateau step `1,490` (`97.65M` tokens, `train_loss = 3.9952`, `latest.pt` saved on Drive)
+- `m1_shared_pool_moe`, `m3b_partial_sticky_lora`: not yet run in `stage2a_fineweb`.

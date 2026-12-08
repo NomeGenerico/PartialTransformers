@@ -205,6 +205,7 @@ def train(
     resume: bool = False,
     sync_cmd: Optional[str] = None,
     cooldown_out_name: Optional[str] = None,
+    init_from_plateau: Optional[str | Path] = None,
 ) -> Path:
     """Run WSD training (or a branched cooldown run) and return the run directory."""
     _set_seed(cfg.train.seed)
@@ -301,6 +302,19 @@ def train(
         iso_flop_triggered = bool(res_ckpt.get("iso_flop_triggered", False))
         iso_token_triggered = bool(res_ckpt.get("iso_token_triggered", False))
         local_start = int(res_ckpt.get("local_step_done", res_ckpt["step"] - start_step))
+        if local_start >= total_steps:
+            return run_dir
+    elif init_from_plateau is not None and cooldown_from is None:
+        init_ckpt = torch.load(init_from_plateau, map_location=device, weights_only=False)
+        model.load_state_dict(init_ckpt["model_state_dict"])
+        optimizer.load_state_dict(init_ckpt["optimizer_state_dict"])
+        if scaler is not None and init_ckpt.get("scaler_state_dict") is not None:
+            scaler.load_state_dict(init_ckpt["scaler_state_dict"])
+        train_loader.load_state_dict(init_ckpt["loader_state_dict"])
+        cumulative_tokens = int(init_ckpt["cumulative_tokens"])
+        cumulative_active_flops = float(init_ckpt["cumulative_active_flops"])
+        scaler_skips = int(init_ckpt.get("scaler_skips", 0))
+        local_start = int(init_ckpt["step"])
         if local_start >= total_steps:
             return run_dir
 
@@ -596,6 +610,7 @@ def main() -> None:
     parser.add_argument("--out-dir", type=str, default=None)
     parser.add_argument("--checkpoint-interval-steps", type=int, default=None)
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--init-from-plateau", type=str, default=None)
     parser.add_argument("--sync-cmd", type=str, default=None)
     args = parser.parse_args()
 
@@ -620,6 +635,7 @@ def main() -> None:
         resume=args.resume,
         sync_cmd=args.sync_cmd,
         cooldown_out_name=args.cooldown_out_name,
+        init_from_plateau=args.init_from_plateau,
     )
 
 
